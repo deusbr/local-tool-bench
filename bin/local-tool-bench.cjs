@@ -5,6 +5,26 @@ const fs = require('node:fs');
 const { runBenchmark, DEFAULT_CASES } = require('../lib/bench.cjs');
 const { createRepairProxy } = require('../lib/proxy.cjs');
 
+function readFlagValue(argv, index, flag) {
+  if (index + 1 >= argv.length) {
+    throw new Error(`Missing value for ${flag}`);
+  }
+  return argv[index + 1];
+}
+
+function validateHttpUrl(rawUrl, flag) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid URL for ${flag}: ${rawUrl}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`${flag} URL must use http or https protocol.`);
+  }
+  return parsed.toString().replace(/\/$/, '');
+}
+
 function parseArgs(argv) {
   const args = {
     mode: 'mock',
@@ -21,14 +41,38 @@ function parseArgs(argv) {
     if (a === '--help' || a === '-h') args.help = true;
     else if (a === '--proxy') args.mode = 'proxy';
     else if (a === '--mock') args.mode = 'mock';
-    else if (a === '--endpoint' && argv[i + 1]) {
-      args.endpoint = argv[++i];
+    else if (a === '--endpoint') {
+      args.endpoint = validateHttpUrl(readFlagValue(argv, i, a), a);
+      i += 1;
       if (args.mode === 'mock') args.mode = 'bench';
-    } else if (a === '--model' && argv[i + 1]) args.model = argv[++i];
-    else if (a === '--port' && argv[i + 1]) args.port = Number(argv[++i]) || 4318;
-    else if (a === '--timeout' && argv[i + 1]) args.timeoutMs = Number(argv[++i]) || 30000;
-    else if (a === '--api-key' && argv[i + 1]) args.apiKey = argv[++i];
-    else if (a === '--cases' && argv[i + 1]) args.casesFile = argv[++i];
+    } else if (a === '--model') {
+      args.model = readFlagValue(argv, i, a);
+      i += 1;
+    } else if (a === '--port') {
+      const rawPort = readFlagValue(argv, i, a);
+      i += 1;
+      const parsedPort = Number(rawPort);
+      if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+        throw new Error(`Invalid --port value: ${rawPort}`);
+      }
+      args.port = parsedPort;
+    } else if (a === '--timeout') {
+      const rawTimeout = readFlagValue(argv, i, a);
+      i += 1;
+      const parsedTimeout = Number(rawTimeout);
+      if (!Number.isFinite(parsedTimeout) || parsedTimeout <= 0) {
+        throw new Error(`Invalid --timeout value: ${rawTimeout}`);
+      }
+      args.timeoutMs = parsedTimeout;
+    } else if (a === '--api-key') {
+      args.apiKey = readFlagValue(argv, i, a);
+      i += 1;
+    } else if (a === '--cases') {
+      args.casesFile = readFlagValue(argv, i, a);
+      i += 1;
+    } else {
+      throw new Error(`Unknown argument: ${a}`);
+    }
   }
   return args;
 }
@@ -67,6 +111,11 @@ async function main() {
     });
     const addr = await proxy.listen();
     console.log(`local-tool-bench repair proxy listening on http://127.0.0.1:${addr.port} -> ${args.endpoint}`);
+    const shutdown = () => {
+      proxy.close().finally(() => process.exit(0));
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
     return;
   }
 
@@ -87,7 +136,11 @@ async function main() {
   if (report.passed < report.total) process.exitCode = 1;
 }
 
-main().catch((err) => {
-  console.error(err.message);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { parseArgs, mockRunner, main };
